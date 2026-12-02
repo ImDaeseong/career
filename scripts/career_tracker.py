@@ -13,25 +13,46 @@ STAGES = {"applied", "screen", "interview", "offer", "rejected", "withdrawn"}
 COVERAGE = {"covered", "partial", "gap"}
 
 
-def load_tracker(path: Path) -> dict:
+def load_tracker(path: Path) -> object:
     """Load one tracker document from UTF-8 JSON."""
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def validate_tracker(data: dict) -> list[str]:
+def validate_tracker(data: object) -> list[str]:
     """Return stable diagnostics for invalid evidence and application links."""
+    if not isinstance(data, dict):
+        return ["tracker root must be object"]
+
     errors: list[str] = []
     evidence = data.get("evidence", [])
     applications = data.get("applications", [])
-    evidence_ids = [item.get("id") for item in evidence]
-    duplicate_ids = sorted({item for item in evidence_ids if item and evidence_ids.count(item) > 1})
+    if not isinstance(evidence, list):
+        errors.append("evidence must be array")
+        evidence = []
+    if not isinstance(applications, list):
+        errors.append("applications must be array")
+        applications = []
+
+    valid_evidence: list[tuple[int, dict]] = []
+    evidence_ids: list[str] = []
+    for index, item in enumerate(evidence):
+        if not isinstance(item, dict):
+            errors.append(f"evidence[{index}] must be object")
+            continue
+        valid_evidence.append((index, item))
+        item_id = item.get("id")
+        if isinstance(item_id, str) and item_id:
+            evidence_ids.append(item_id)
+
+    evidence_counts = Counter(evidence_ids)
+    duplicate_ids = sorted(item for item, count in evidence_counts.items() if count > 1)
     if duplicate_ids:
         errors.append(f"duplicate evidence id: {', '.join(duplicate_ids)}")
-    known_evidence = {item for item in evidence_ids if item}
+    known_evidence = set(evidence_ids)
 
-    for index, item in enumerate(evidence):
+    for index, item in valid_evidence:
         for field in ("id", "claim", "source", "verified_at"):
-            if not item.get(field):
+            if not isinstance(item.get(field), str) or not item[field].strip():
                 errors.append(f"evidence[{index}] missing {field}")
         if not isinstance(item.get("public"), bool):
             errors.append(f"evidence[{index}] public must be boolean")
@@ -39,8 +60,11 @@ def validate_tracker(data: dict) -> list[str]:
     application_ids: set[str] = set()
     for index, application in enumerate(applications):
         prefix = f"applications[{index}]"
+        if not isinstance(application, dict):
+            errors.append(f"{prefix} must be object")
+            continue
         app_id = application.get("id")
-        if not app_id:
+        if not isinstance(app_id, str) or not app_id:
             errors.append(f"{prefix} missing id")
         elif app_id in application_ids:
             errors.append(f"duplicate application id: {app_id}")
@@ -48,12 +72,22 @@ def validate_tracker(data: dict) -> list[str]:
             application_ids.add(app_id)
         if application.get("stage") not in STAGES:
             errors.append(f"{prefix} invalid stage: {application.get('stage')}")
-        for req_index, requirement in enumerate(application.get("requirements", [])):
+        requirements = application.get("requirements", [])
+        if not isinstance(requirements, list):
+            errors.append(f"{prefix}.requirements must be array")
+            continue
+        for req_index, requirement in enumerate(requirements):
             req_prefix = f"{prefix}.requirements[{req_index}]"
+            if not isinstance(requirement, dict):
+                errors.append(f"{req_prefix} must be object")
+                continue
             status = requirement.get("status")
             linked = requirement.get("evidence_ids", [])
             if status not in COVERAGE:
                 errors.append(f"{req_prefix} invalid status: {status}")
+            if not isinstance(linked, list) or any(not isinstance(item, str) or not item for item in linked):
+                errors.append(f"{req_prefix} evidence_ids must be an array of non-empty strings")
+                linked = []
             missing = sorted(set(linked) - known_evidence)
             if missing:
                 errors.append(f"{req_prefix} unknown evidence: {', '.join(missing)}")
@@ -84,7 +118,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=("validate", "report"))
     parser.add_argument("path", type=Path)
     args = parser.parse_args(argv)
-    data = load_tracker(args.path)
+    try:
+        data = load_tracker(args.path)
+    except (OSError, json.JSONDecodeError) as error:
+        print(f"FAIL unable to load tracker: {error}", file=sys.stderr)
+        return 1
     errors = validate_tracker(data)
     if errors:
         for error in errors:

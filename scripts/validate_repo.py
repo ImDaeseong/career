@@ -10,7 +10,8 @@ import sys
 
 
 ROOT = Path(__file__).resolve().parents[1]
-TEXT_SUFFIXES = {".html", ".md", ".txt", ".yaml", ".yml"}
+TEXT_SUFFIXES = {".html", ".json", ".md", ".py", ".txt", ".yaml", ".yml"}
+IGNORED_PARTS = {".git", ".pytest_cache", "__pycache__", "private"}
 SUMMARY_FILES = (
     ROOT / "index.html",
 )
@@ -39,9 +40,18 @@ def local_target(document: Path, reference: str) -> Path | None:
     return (document.parent / target).resolve()
 
 
+def repository_files(root: Path = ROOT) -> list[Path]:
+    """Return public repository files while excluding private data and local caches."""
+    return sorted(
+        path
+        for path in root.rglob("*")
+        if path.is_file() and not IGNORED_PARTS.intersection(path.relative_to(root).parts)
+    )
+
+
 def main() -> int:
     failures: list[str] = []
-    files = sorted(path for path in ROOT.rglob("*") if path.is_file() and ".git" not in path.parts)
+    files = repository_files()
 
     for path in files:
         data = path.read_bytes()
